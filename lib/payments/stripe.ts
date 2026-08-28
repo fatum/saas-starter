@@ -4,6 +4,7 @@ import { Team } from '@/lib/db/schema';
 import {
   getTeamByStripeCustomerId,
   getUser,
+  getUserWithTeam,
   updateTeamSubscription
 } from '@/lib/db/queries';
 
@@ -129,11 +130,19 @@ export async function handleSubscriptionChange(
   }
 
   if (status === 'active' || status === 'trialing') {
-    const plan = subscription.items.data[0]?.plan;
+    // Webhook events only include the product as an ID, so retrieve the
+    // subscription with the product expanded to get the plan name.
+    const fullSubscription = await stripe.subscriptions.retrieve(
+      subscriptionId,
+      { expand: ['items.data.price.product'] }
+    );
+    const plan = fullSubscription.items.data[0]?.price;
+    const product = plan?.product as Stripe.Product | undefined;
+
     await updateTeamSubscription(team.id, {
       stripeSubscriptionId: subscriptionId,
-      stripeProductId: plan?.product as string,
-      planName: (plan?.product as Stripe.Product).name,
+      stripeProductId: product?.id ?? null,
+      planName: product?.name ?? null,
       subscriptionStatus: status
     });
   } else if (status === 'canceled' || status === 'unpaid') {
@@ -144,6 +153,61 @@ export async function handleSubscriptionChange(
       subscriptionStatus: status
     });
   }
+}
+
+export async function handleCheckoutSessionCompleted(
+  session: Stripe.Checkout.Session
+) {
+  const userId = session.client_reference_id;
+  if (!userId) {
+    console.error('Checkout session missing client_reference_id:', session.id);
+    return;
+  }
+
+  const userWithTeam = await getUserWithTeam(Number(userId));
+  if (!userWithTeam?.teamId) {
+    console.error('User or team not found for checkout session:', session.id);
+    return;
+  }
+
+  // The webhook event only contains IDs, so retrieve the expanded session
+  // and subscription to get the customer id and plan name.
+  const fullSession = await stripe.checkout.sessions.retrieve(session.id, {
+    expand: ['customer', 'subscription']
+  });
+
+  const customerId =
+    typeof fullSession.customer === 'string'
+      ? fullSession.customer
+      : fullSession.customer?.id;
+
+  const subscriptionId =
+    typeof fullSession.subscription === 'string'
+      ? fullSession.subscription
+      : fullSession.subscription?.id;
+
+  if (!customerId || !subscriptionId) {
+    console.error(
+      'Checkout session has no customer or subscription:',
+      session.id
+    );
+    return;
+  }
+
+  const subscription = await stripe.subscriptions.retrieve(subscriptionId, {
+    expand: ['items.data.price.product']
+  });
+
+  const plan = subscription.items.data[0]?.price;
+  const product = plan?.product as Stripe.Product | undefined;
+
+  await updateTeamSubscription(userWithTeam.teamId, {
+    stripeCustomerId: customerId,
+    stripeSubscriptionId: subscriptionId,
+    stripeProductId: product?.id ?? null,
+    planName: product?.name ?? null,
+    subscriptionStatus: subscription.status
+  });
 }
 
 export async function getStripePrices() {

@@ -3,7 +3,18 @@ import { SignJWT, jwtVerify } from 'jose';
 import { cookies } from 'next/headers';
 import { NewUser } from '@/lib/db/schema';
 
-const key = new TextEncoder().encode(process.env.AUTH_SECRET);
+const authSecret = process.env.AUTH_SECRET;
+
+// Fail fast at startup: an unset or weak AUTH_SECRET would otherwise be used
+// to sign session tokens, allowing tokens to be forged.
+if (!authSecret || authSecret.length < 32) {
+  throw new Error(
+    'AUTH_SECRET must be set to a strong secret of at least 32 characters. ' +
+      'Set AUTH_SECRET in your environment before starting the application.'
+  );
+}
+
+const key = new TextEncoder().encode(authSecret);
 const SALT_ROUNDS = 10;
 
 export async function hashPassword(password: string) {

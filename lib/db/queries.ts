@@ -10,7 +10,13 @@ export async function getUser() {
     return null;
   }
 
-  const sessionData = await verifyToken(sessionCookie.value);
+  let sessionData;
+  try {
+    sessionData = await verifyToken(sessionCookie.value);
+  } catch {
+    // Invalid, tampered, or expired token: treat as logged out.
+    return null;
+  }
   if (
     !sessionData ||
     !sessionData.user ||
@@ -49,6 +55,7 @@ export async function getTeamByStripeCustomerId(customerId: string) {
 export async function updateTeamSubscription(
   teamId: number,
   subscriptionData: {
+    stripeCustomerId?: string | null;
     stripeSubscriptionId: string | null;
     stripeProductId: string | null;
     planName: string | null;

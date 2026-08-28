@@ -4,17 +4,14 @@ import { z } from 'zod';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/drizzle';
 import {
-  User,
   users,
   teams,
   teamMembers,
   activityLogs,
-  type NewUser,
-  type NewTeam,
-  type NewTeamMember,
   type NewActivityLog,
   ActivityType,
-  invitations
+  invitations,
+  type Invitation
 } from '@/lib/db/schema';
 import { comparePasswords, hashPassword, setSession } from '@/lib/auth/session';
 import { redirect } from 'next/navigation';
@@ -44,6 +41,18 @@ async function logActivity(
   await db.insert(activityLogs).values(newActivity);
 }
 
+async function isTeamOwner(userId: number, teamId: number) {
+  const [membership] = await db
+    .select({ role: teamMembers.role })
+    .from(teamMembers)
+    .where(
+      and(eq(teamMembers.userId, userId), eq(teamMembers.teamId, teamId))
+    )
+    .limit(1);
+
+  return membership?.role === 'owner';
+}
+
 const signInSchema = z.object({
   email: z.string().email().min(3).max(255),
   password: z.string().min(8).max(100)
@@ -66,8 +75,7 @@ export const signIn = validatedAction(signInSchema, async (data, formData) => {
   if (userWithTeam.length === 0) {
     return {
       error: 'Invalid email or password. Please try again.',
-      email,
-      password
+      email
     };
   }
 
@@ -81,8 +89,7 @@ export const signIn = validatedAction(signInSchema, async (data, formData) => {
   if (!isPasswordValid) {
     return {
       error: 'Invalid email or password. Please try again.',
-      email,
-      password
+      email
     };
   }
 
@@ -118,36 +125,15 @@ export const signUp = validatedAction(signUpSchema, async (data, formData) => {
   if (existingUser.length > 0) {
     return {
       error: 'Failed to create user. Please try again.',
-      email,
-      password
+      email
     };
   }
 
-  const passwordHash = await hashPassword(password);
-
-  const newUser: NewUser = {
-    email,
-    passwordHash,
-    role: 'owner' // Default role, will be overridden if there's an invitation
-  };
-
-  const [createdUser] = await db.insert(users).values(newUser).returning();
-
-  if (!createdUser) {
-    return {
-      error: 'Failed to create user. Please try again.',
-      email,
-      password
-    };
-  }
-
-  let teamId: number;
-  let userRole: string;
-  let createdTeam: typeof teams.$inferSelect | null = null;
-
+  // Validate the invitation BEFORE creating any records so that an invalid
+  // invitation cannot leave behind an orphaned user account.
+  let invitation: Invitation | null = null;
   if (inviteId) {
-    // Check if there's a valid invitation
-    const [invitation] = await db
+    const [foundInvitation] = await db
       .select()
       .from(invitations)
       .where(
@@ -159,56 +145,93 @@ export const signUp = validatedAction(signUpSchema, async (data, formData) => {
       )
       .limit(1);
 
-    if (invitation) {
-      teamId = invitation.teamId;
-      userRole = invitation.role;
-
-      await db
-        .update(invitations)
-        .set({ status: 'accepted' })
-        .where(eq(invitations.id, invitation.id));
-
-      await logActivity(teamId, createdUser.id, ActivityType.ACCEPT_INVITATION);
-
-      [createdTeam] = await db
-        .select()
-        .from(teams)
-        .where(eq(teams.id, teamId))
-        .limit(1);
-    } else {
-      return { error: 'Invalid or expired invitation.', email, password };
-    }
-  } else {
-    // Create a new team if there's no invitation
-    const newTeam: NewTeam = {
-      name: `${email}'s Team`
-    };
-
-    [createdTeam] = await db.insert(teams).values(newTeam).returning();
-
-    if (!createdTeam) {
-      return {
-        error: 'Failed to create team. Please try again.',
-        email,
-        password
-      };
+    if (!foundInvitation) {
+      return { error: 'Invalid or expired invitation.', email };
     }
 
-    teamId = createdTeam.id;
-    userRole = 'owner';
-
-    await logActivity(teamId, createdUser.id, ActivityType.CREATE_TEAM);
+    invitation = foundInvitation;
   }
 
-  const newTeamMember: NewTeamMember = {
-    userId: createdUser.id,
-    teamId: teamId,
-    role: userRole
-  };
+  const passwordHash = await hashPassword(password);
+
+  let createdUser: typeof users.$inferSelect;
+  let createdTeam: typeof teams.$inferSelect;
+
+  // Create the user, team (when needed), and membership atomically.
+  try {
+    [createdUser, createdTeam] = await db.transaction(async (tx) => {
+      const [user] = await tx
+        .insert(users)
+        .values({
+          email,
+          passwordHash,
+          role: invitation ? invitation.role : 'owner' // Default role, overridden by invitation
+        })
+        .returning();
+
+      if (!user) {
+        throw new Error('Failed to create user.');
+      }
+
+      let teamId: number;
+      let userRole: string;
+      let team: typeof teams.$inferSelect;
+
+      if (invitation) {
+        await tx
+          .update(invitations)
+          .set({ status: 'accepted' })
+          .where(eq(invitations.id, invitation.id));
+
+        const [invitedTeam] = await tx
+          .select()
+          .from(teams)
+          .where(eq(teams.id, invitation.teamId))
+          .limit(1);
+
+        if (!invitedTeam) {
+          throw new Error('Invited team not found.');
+        }
+
+        teamId = invitedTeam.id;
+        userRole = invitation.role;
+        team = invitedTeam;
+      } else {
+        // Create a new team if there's no invitation
+        const [newTeam] = await tx
+          .insert(teams)
+          .values({ name: `${email}'s Team` })
+          .returning();
+
+        if (!newTeam) {
+          throw new Error('Failed to create team.');
+        }
+
+        teamId = newTeam.id;
+        userRole = 'owner';
+        team = newTeam;
+      }
+
+      await tx.insert(teamMembers).values({
+        userId: user.id,
+        teamId,
+        role: userRole
+      });
+
+      return [user, team] as const;
+    });
+  } catch (error) {
+    console.error('Sign up failed:', error);
+    return { error: 'Failed to create account. Please try again.', email };
+  }
 
   await Promise.all([
-    db.insert(teamMembers).values(newTeamMember),
-    logActivity(teamId, createdUser.id, ActivityType.SIGN_UP),
+    logActivity(
+      createdTeam.id,
+      createdUser.id,
+      invitation ? ActivityType.ACCEPT_INVITATION : ActivityType.CREATE_TEAM
+    ),
+    logActivity(createdTeam.id, createdUser.id, ActivityType.SIGN_UP),
     setSession(createdUser)
   ]);
 
@@ -222,9 +245,11 @@ export const signUp = validatedAction(signUpSchema, async (data, formData) => {
 });
 
 export async function signOut() {
-  const user = (await getUser()) as User;
-  const userWithTeam = await getUserWithTeam(user.id);
-  await logActivity(userWithTeam?.teamId, user.id, ActivityType.SIGN_OUT);
+  const user = await getUser();
+  if (user) {
+    const userWithTeam = await getUserWithTeam(user.id);
+    await logActivity(userWithTeam?.teamId, user.id, ActivityType.SIGN_OUT);
+  }
   (await cookies()).delete('session');
 }
 
@@ -246,27 +271,18 @@ export const updatePassword = validatedActionWithUser(
 
     if (!isPasswordValid) {
       return {
-        currentPassword,
-        newPassword,
-        confirmPassword,
         error: 'Current password is incorrect.'
       };
     }
 
     if (currentPassword === newPassword) {
       return {
-        currentPassword,
-        newPassword,
-        confirmPassword,
         error: 'New password must be different from the current password.'
       };
     }
 
     if (confirmPassword !== newPassword) {
       return {
-        currentPassword,
-        newPassword,
-        confirmPassword,
         error: 'New password and confirmation password do not match.'
       };
     }
@@ -299,10 +315,7 @@ export const deleteAccount = validatedActionWithUser(
 
     const isPasswordValid = await comparePasswords(password, user.passwordHash);
     if (!isPasswordValid) {
-      return {
-        password,
-        error: 'Incorrect password. Account deletion failed.'
-      };
+      return { error: 'Incorrect password. Account deletion failed.' };
     }
 
     const userWithTeam = await getUserWithTeam(user.id);
@@ -359,7 +372,7 @@ export const updateAccount = validatedActionWithUser(
 );
 
 const removeTeamMemberSchema = z.object({
-  memberId: z.number()
+  memberId: z.coerce.number()
 });
 
 export const removeTeamMember = validatedActionWithUser(
@@ -370,6 +383,10 @@ export const removeTeamMember = validatedActionWithUser(
 
     if (!userWithTeam?.teamId) {
       return { error: 'User is not part of a team' };
+    }
+
+    if (!(await isTeamOwner(user.id, userWithTeam.teamId))) {
+      return { error: 'Only team owners can remove members.' };
     }
 
     await db
@@ -404,6 +421,10 @@ export const inviteTeamMember = validatedActionWithUser(
 
     if (!userWithTeam?.teamId) {
       return { error: 'User is not part of a team' };
+    }
+
+    if (!(await isTeamOwner(user.id, userWithTeam.teamId))) {
+      return { error: 'Only team owners can invite members.' };
     }
 
     const existingMember = await db

@@ -5,19 +5,15 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Lock, Trash2, Loader2 } from 'lucide-react';
-import { useActionState } from 'react';
+import { useActionState, useEffect, useState } from 'react';
 import { updatePassword, deleteAccount } from '@/app/(login)/actions';
 
 type PasswordState = {
-  currentPassword?: string;
-  newPassword?: string;
-  confirmPassword?: string;
   error?: string;
   success?: string;
 };
 
 type DeleteState = {
-  password?: string;
   error?: string;
   success?: string;
 };
@@ -32,6 +28,27 @@ export default function SecurityPage() {
     DeleteState,
     FormData
   >(deleteAccount, {});
+
+  // Passwords are kept in local state only (never in the action state or RSC
+  // payload) and cleared whenever the action returns an error.
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+
+  useEffect(() => {
+    if (passwordState.error || passwordState.success) {
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+    }
+  }, [passwordState]);
+
+  useEffect(() => {
+    if (deleteState.error) {
+      setDeletePassword('');
+    }
+  }, [deleteState]);
 
   return (
     <section className="flex-1 p-4 lg:p-8">
@@ -53,10 +70,11 @@ export default function SecurityPage() {
                 name="currentPassword"
                 type="password"
                 autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
                 required
                 minLength={8}
                 maxLength={100}
-                defaultValue={passwordState.currentPassword}
               />
             </div>
             <div>
@@ -68,10 +86,11 @@ export default function SecurityPage() {
                 name="newPassword"
                 type="password"
                 autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
                 required
                 minLength={8}
                 maxLength={100}
-                defaultValue={passwordState.newPassword}
               />
             </div>
             <div>
@@ -85,7 +104,8 @@ export default function SecurityPage() {
                 required
                 minLength={8}
                 maxLength={100}
-                defaultValue={passwordState.confirmPassword}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
               />
             </div>
             {passwordState.error && (
@@ -135,7 +155,8 @@ export default function SecurityPage() {
                 required
                 minLength={8}
                 maxLength={100}
-                defaultValue={deleteState.password}
+                value={deletePassword}
+                onChange={(e) => setDeletePassword(e.target.value)}
               />
             </div>
             {deleteState.error && (
