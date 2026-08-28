@@ -1,10 +1,14 @@
 import { desc, and, eq, isNull } from 'drizzle-orm';
 import { db } from './drizzle';
-import { activityLogs, teamMembers, teams, users } from './schema';
+import { activityLogs, teamMembers, teams, users, type User } from './schema';
 import { cookies } from 'next/headers';
 import { verifyToken } from '@/lib/auth/session';
 
-export async function getUser() {
+// Safe columns only — never expose passwordHash (or other secrets) to
+// API responses or RSC payloads.
+export type SafeUser = Pick<User, 'id' | 'name' | 'email' | 'role'>;
+
+export async function getUser(): Promise<SafeUser | null> {
   const sessionCookie = (await cookies()).get('session');
   if (!sessionCookie || !sessionCookie.value) {
     return null;
@@ -24,7 +28,12 @@ export async function getUser() {
   }
 
   const user = await db
-    .select()
+    .select({
+      id: users.id,
+      name: users.name,
+      email: users.email,
+      role: users.role
+    })
     .from(users)
     .where(and(eq(users.id, sessionData.user.id), isNull(users.deletedAt)))
     .limit(1);
@@ -67,7 +76,12 @@ export async function updateTeamSubscription(
 export async function getUserWithTeam(userId: number) {
   const result = await db
     .select({
-      user: users,
+      user: {
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        role: users.role
+      },
       teamId: teamMembers.teamId
     })
     .from(users)

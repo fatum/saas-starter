@@ -10,7 +10,7 @@ import {
   CardFooter
 } from '@/components/ui/card';
 import { customerPortalAction } from '@/lib/payments/actions';
-import { useActionState } from 'react';
+import { useActionState, useState } from 'react';
 import { TeamDataWithMembers, User } from '@/lib/db/schema';
 import { removeTeamMember, inviteTeamMember } from '@/app/(login)/actions';
 import useSWR from 'swr';
@@ -190,6 +190,7 @@ function InviteTeamMemberSkeleton() {
 function InviteTeamMember() {
   const { data: user } = useSWR<User>('/api/user', fetcher);
   const isOwner = user?.role === 'owner';
+  const [role, setRole] = useState('member');
   const [inviteState, inviteAction, isInvitePending] = useActionState<
     ActionState,
     FormData
@@ -217,9 +218,12 @@ function InviteTeamMember() {
           </div>
           <div>
             <Label>Role</Label>
+            {/* RadioGroup renders buttons, not inputs, so mirror the
+                selection into a hidden input for form submission. */}
+            <input type="hidden" name="role" value={role} />
             <RadioGroup
-              defaultValue="member"
-              name="role"
+              value={role}
+              onValueChange={setRole}
               className="flex space-x-4"
               disabled={!isOwner}
             >

@@ -1,12 +1,22 @@
 import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db/drizzle';
-import { users, teams, teamMembers } from '@/lib/db/schema';
+import { teams, teamMembers } from '@/lib/db/schema';
 import { setSession } from '@/lib/auth/session';
+import { getUser } from '@/lib/db/queries';
 import { NextRequest, NextResponse } from 'next/server';
 import { stripe } from '@/lib/payments/stripe';
 import Stripe from 'stripe';
 
 export async function GET(request: NextRequest) {
+  // Require an authenticated caller: the session_id URL capability must never
+  // be able to impersonate another user (CWE-598/CWE-384).
+  const user = await getUser();
+  if (!user) {
+    return NextResponse.redirect(
+      new URL('/sign-in?redirect=checkout', request.url)
+    );
+  }
+
   const searchParams = request.nextUrl.searchParams;
   const sessionId = searchParams.get('session_id');
 
@@ -54,14 +64,12 @@ export async function GET(request: NextRequest) {
       throw new Error("No user ID found in session's client_reference_id.");
     }
 
-    const user = await db
-      .select()
-      .from(users)
-      .where(eq(users.id, Number(userId)))
-      .limit(1);
-
-    if (user.length === 0) {
-      throw new Error('User not found in database.');
+    // Only honor checkouts that belong to the authenticated user. This
+    // prevents a leaked session_id from logging anyone else in.
+    if (Number(userId) !== user.id) {
+      throw new Error(
+        'Checkout session does not belong to the authenticated user.'
+      );
     }
 
     const userTeam = await db
@@ -69,7 +77,7 @@ export async function GET(request: NextRequest) {
         teamId: teamMembers.teamId,
       })
       .from(teamMembers)
-      .where(eq(teamMembers.userId, user[0].id))
+      .where(eq(teamMembers.userId, user.id))
       .limit(1);
 
     if (userTeam.length === 0) {
@@ -88,7 +96,8 @@ export async function GET(request: NextRequest) {
       })
       .where(eq(teams.id, userTeam[0].teamId));
 
-    await setSession(user[0]);
+    // Refresh the session for the already-authenticated user only.
+    await setSession(user);
     return NextResponse.redirect(new URL('/dashboard', request.url));
   } catch (error) {
     console.error('Error handling successful checkout:', error);

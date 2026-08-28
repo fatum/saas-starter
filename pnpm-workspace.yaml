@@ -1,0 +1,18 @@
+allowBuilds:
+  '@tailwindcss/oxide': true
+  esbuild: true
+  sharp: true
+
+# Force patched versions of transitive dependencies to clear known
+# vulnerabilities (CWE-78, CWE-400, CWE-22, CWE-89, ...):
+#   - postcss   >=8.5.18  (GHSA-6g55-p6wh-862q, GHSA-r28c-9q8g-f849)
+#   - nanoid    >=3.3.18  (GHSA-28wg-ghj8-5hjv, GHSA-2v37-7h3g-55p8)
+#   - tar       >=7.5.21  (GHSA-23hp-3jrh-7fpw, plus CWE-22 advisories)
+#   - shell-quote >=1.9.0 (GHSA-w7jw-789q-3m8p, GHSA-395f-4hp3-45gv)
+#   - sharp     >=0.35.0  (GHSA-f88m-g3jw-g9cj)
+overrides:
+  postcss: '>=8.5.18'
+  nanoid: '>=3.3.18 <4'
+  tar: '>=7.5.21'
+  shell-quote: '>=1.9.0'
+  sharp: '>=0.35.0'

@@ -1,9 +1,15 @@
 import { compare, hash } from 'bcryptjs';
 import { SignJWT, jwtVerify } from 'jose';
 import { cookies } from 'next/headers';
-import { NewUser } from '@/lib/db/schema';
 
-const key = new TextEncoder().encode(process.env.AUTH_SECRET);
+const secret = process.env.AUTH_SECRET;
+if (!secret) {
+  throw new Error(
+    'AUTH_SECRET environment variable is required. Set it to a strong random value (e.g. from `openssl rand -base64 32`).'
+  );
+}
+
+const key = new TextEncoder().encode(secret);
 const SALT_ROUNDS = 10;
 
 export async function hashPassword(password: string) {
@@ -43,10 +49,10 @@ export async function getSession() {
   return await verifyToken(session);
 }
 
-export async function setSession(user: NewUser) {
+export async function setSession(user: { id: number }) {
   const expiresInOneDay = new Date(Date.now() + 24 * 60 * 60 * 1000);
   const session: SessionData = {
-    user: { id: user.id! },
+    user: { id: user.id },
     expires: expiresInOneDay.toISOString(),
   };
   const encryptedSession = await signToken(session);
